@@ -37,6 +37,8 @@ local CONFIG_PATH = "MaM2/config.json"
 local cfg = {
     -- ESP
     espEnabled = false,
+    espRarities = {},
+    espRaritiesSet = false,
     espNames = false,
     espValue = false,
     espWeight = false,
@@ -302,6 +304,21 @@ local RARITIES = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", 
 local RARITY_RANK = {}
 for i, r in ipairs(RARITIES) do RARITY_RANK[r] = i end
 
+-- Fresh installs start with everything selected; once the user touches the
+-- dropdown, his choice (even "nothing selected") is kept.
+if not cfg.espRaritiesSet then
+    cfg.espRarities = table.clone(RARITIES)
+end
+
+local function raritySelected(rarity)
+    local list = cfg.espRarities
+    if type(list) ~= "table" then return true end
+    for _, r in ipairs(list) do
+        if r == rarity then return true end
+    end
+    return false
+end
+
 local RARITY_COLOR = {
     Common = Color3.fromRGB(190, 190, 190),
     Uncommon = Color3.fromRGB(110, 220, 140),
@@ -478,12 +495,8 @@ local function highlightMatches(i)
     if i.value < (cfg.hlMinValue or 0) then return false end
     if i.weight < (cfg.hlWeightMin or 0) then return false end
     if (cfg.hlWeightMax or 0) > 0 and i.weight > cfg.hlWeightMax then return false end
-    local list = cfg.hlRarities
-    if type(list) ~= "table" or #list == 0 then return false end
-    for _, r in ipairs(list) do
-        if r == i.rarity then return true end
-    end
-    return false
+    -- Highlight follows the ESP rarity selection: what is not shown is not lit.
+    return raritySelected(i.rarity)
 end
 
 local function buildText(i)
@@ -514,7 +527,7 @@ local espLoop = task.spawn(function()
             local list = {}
             for _, c in ipairs(crystalsFolder:GetChildren()) do
                 local i = accessible(c)
-                if i and i.value >= (cfg.espMinValue or 0) then
+                if i and i.value >= (cfg.espMinValue or 0) and raritySelected(i.rarity) then
                     local d = distanceTo(c.Position)
                     if d <= cfg.espMaxDist then
                         i.dist = d
@@ -1315,6 +1328,32 @@ espSection:Toggle({
     Value = cfg.espEnabled,
     Callback = function(v) cfg.espEnabled = v; saveConfig() end,
 })
+local espRaritiesDropdown = espSection:Dropdown({
+    Title = "Rarities to show",
+    Desc = "ESP and highlight use this list",
+    Values = RARITIES,
+    Multi = true,
+    SearchBarEnabled = false,
+    Callback = function(values)
+        if type(values) == "table" then
+            cfg.espRarities = values
+            cfg.espRaritiesSet = true
+            saveConfig()
+        end
+    end,
+})
+if type(cfg.espRarities) == "table" and #cfg.espRarities > 0 then
+    pcall(function() espRaritiesDropdown:Select(cfg.espRarities) end)
+end
+espSection:Button({
+    Title = "Select all rarities",
+    Callback = function()
+        cfg.espRarities = table.clone(RARITIES)
+        cfg.espRaritiesSet = true
+        saveConfig()
+        pcall(function() espRaritiesDropdown:Select(RARITIES) end)
+    end,
+})
 espSection:Toggle({
     Title = "Show names",
     Value = cfg.espNames,
@@ -1367,35 +1406,11 @@ espSection:Input({
 espStatsLabel = espSection:Paragraph({ Title = "Tracking: 0 | Shown: 0" })
 
 local hlSection = espSection
-local hlDropdown
 
 hlSection:Toggle({
     Title = "Highlight enabled",
     Value = cfg.hlEnabled,
     Callback = function(v) cfg.hlEnabled = v; saveConfig() end,
-})
-hlDropdown = hlSection:Dropdown({
-    Title = "Rarities to highlight",
-    Values = RARITIES,
-    Multi = true,
-    SearchBarEnabled = false,
-    Callback = function(values)
-        if type(values) == "table" then
-            cfg.hlRarities = values
-            saveConfig()
-        end
-    end,
-})
-if type(cfg.hlRarities) == "table" and #cfg.hlRarities > 0 then
-    pcall(function() hlDropdown:Select(cfg.hlRarities) end)
-end
-hlSection:Button({
-    Title = "Select all rarities",
-    Callback = function()
-        cfg.hlRarities = table.clone(RARITIES)
-        saveConfig()
-        pcall(function() hlDropdown:Select(RARITIES) end)
-    end,
 })
 hlSection:Input({
     Title = "Min value",
