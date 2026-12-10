@@ -673,15 +673,30 @@ local function aimTeleport()
     return teleportTo(i.inst.Position)
 end
 
--- "Teleport on click": left click on a crystal jumps to it (UI clicks ignored).
+-- "Teleport to cursor": press T to teleport wherever the mouse points.
+-- UI clicks are ignored, so it never fires while using the menu.
+local function cursorWorldPos()
+    local mouse = lp:GetMouse()
+    if not mouse or not mouse.Target then return nil end
+    local hit = mouse.Hit
+    if not hit then return nil end
+    local pos = hit.Position
+    if pos.Magnitude <= 0 then return nil end
+    return pos
+end
+
+local function cursorTeleport()
+    local pos = cursorWorldPos()
+    if not pos then return false end
+    return teleportTo(pos + Vector3.new(0, 3, 0))
+end
+
 UserInputService.InputBegan:Connect(function(input, processed)
     if processed or not cfg.clickTP then return end
-    if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+    if input.KeyCode ~= Enum.KeyCode.T then return end
     if UserInputService:GetFocusedTextBox() then return end
-    local i = crystalUnderCursor()
-    if i then
-        teleportTo(i.inst.Position)
-    end
+    cursorTeleport()
 end)
 
 -- ============================================================
@@ -1064,20 +1079,43 @@ end)
 -- ============================================================
 -- Movement
 -- ============================================================
-local movement = { flyBV = nil, speedConn = nil, noclipSaved = {} }
+local movement = { flyBV = nil, speedConn = nil, noclipSaved = {}, speedToken = 0 }
+
+local function baseWalkSpeed()
+    local base = num(lp:GetAttribute("WalkBase"))
+    return base > 0 and base or 25
+end
 
 local function setSpeed(enabled, value)
     cfg.speedEnabled = enabled
-    cfg.speedValue = value or cfg.speedValue
+    if value then cfg.speedValue = value end
     saveConfig()
+    movement.speedToken = (movement.speedToken or 0) + 1
+    local token = movement.speedToken
+    local h = lp.Character and lp.Character:FindFirstChildWhichIsA("Humanoid")
+    if not enabled then
+        if h then h.WalkSpeed = baseWalkSpeed() end
+        task.spawn(function()
+            -- The game may re-apply WalkSpeed right after we stop; enforce the
+            -- base value for a moment so the boost does not linger.
+            for _ = 1, 6 do
+                if cfg.speedEnabled or movement.speedToken ~= token then return end
+                local hum = lp.Character and lp.Character:FindFirstChildWhichIsA("Humanoid")
+                if hum then hum.WalkSpeed = baseWalkSpeed() end
+                task.wait(0.15)
+            end
+        end)
+        return
+    end
     task.spawn(function()
-        while cfg.speedEnabled and alive() do
-            local h = lp.Character and lp.Character:FindFirstChildWhichIsA("Humanoid")
-            if h then h.WalkSpeed = cfg.speedValue end
-            task.wait(0.2)
+        while cfg.speedEnabled and movement.speedToken == token and alive() do
+            local hum = lp.Character and lp.Character:FindFirstChildWhichIsA("Humanoid")
+            if hum then hum.WalkSpeed = cfg.speedValue end
+            task.wait(0.15)
         end
-        local h = lp.Character and lp.Character:FindFirstChildWhichIsA("Humanoid")
-        if h then h.WalkSpeed = num(lp:GetAttribute("WalkBase")) > 0 and num(lp:GetAttribute("WalkBase")) or 25 end
+        if movement.speedToken ~= token then return end
+        local hum = lp.Character and lp.Character:FindFirstChildWhichIsA("Humanoid")
+        if hum then hum.WalkSpeed = baseWalkSpeed() end
     end)
 end
 
@@ -1360,12 +1398,6 @@ tpSection:Button({
     Title = "TP to aimed crystal",
     Callback = function() aimTeleport() end,
 })
-tpSection:Toggle({
-    Title = "TP on click",
-    Desc = "Left click a crystal to teleport to it",
-    Value = cfg.clickTP,
-    Callback = function(v) cfg.clickTP = v; saveConfig() end,
-})
 
 -- ============================================================
 -- UI: Autofarm
@@ -1606,6 +1638,13 @@ moveSection:Slider({
     Value = { Min = 20, Max = 300, Default = cfg.flySpeed },
     Step = 5,
     Callback = function(v) cfg.flySpeed = v; saveConfig() end,
+})
+moveSection:Divider()
+moveSection:Toggle({
+    Title = "TP to cursor (T)",
+    Desc = "Press T to teleport wherever the mouse points",
+    Value = cfg.clickTP,
+    Callback = function(v) cfg.clickTP = v; saveConfig() end,
 })
 
 local protectSection = moveTab:Section({ Title = "Protection", Icon = "shield", Box = true, BoxBorder = true, Opened = false })
