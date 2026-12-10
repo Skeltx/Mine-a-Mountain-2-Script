@@ -60,6 +60,7 @@ local cfg = {
     workerMaxDist = 3000,
     considerCold = true,
     coldMargin = 15,
+    maxAltitude = 450,
 
     -- Movement
     speedEnabled = false,
@@ -72,10 +73,6 @@ local cfg = {
     flySpeed = 80,
     fallProtection = false,
 
-    -- Events
-    autoChests = false,
-    autoGifts = false,
-
     -- Other
     fpsEnabled = false,
     fpsCap = 240,
@@ -83,6 +80,9 @@ local cfg = {
     -- Menu
     menuKey = "RightControl",
     theme = "Dark",
+
+    -- Bumped when saved flags must not be restored (old test configs).
+    schema = 2,
 }
 
 local function saveConfig()
@@ -96,7 +96,8 @@ local function loadConfig()
     pcall(function()
         if isfile and readfile and isfile(CONFIG_PATH) then
             local data = HttpService:JSONDecode(readfile(CONFIG_PATH))
-            if type(data) == "table" then
+            -- Configs from older builds may hold enabled flags; start clean.
+            if type(data) == "table" and data.schema == cfg.schema then
                 for k, v in pairs(data) do
                     if cfg[k] ~= nil and type(v) == type(cfg[k]) then cfg[k] = v end
                 end
@@ -146,6 +147,11 @@ end
 local function distanceTo(pos)
     local h = hrp()
     return h and (pos - h.Position).Magnitude or math.huge
+end
+
+-- Bugged crystals may spawn high above the map; never target them.
+local function aboveCeiling(pos)
+    return (cfg.maxAltitude or 0) > 0 and pos.Y > cfg.maxAltitude
 end
 
 local function teleportTo(pos, offset)
@@ -465,7 +471,7 @@ local function topCrystal(scoreFn, rank)
     local list = {}
     for _, c in ipairs(crystalsFolder:GetChildren()) do
         local i = accessible(c)
-        if i and not i.broken then
+        if i and not i.broken and not aboveCeiling(c.Position) then
             i.score = scoreFn(i)
             list[#list + 1] = i
         end
@@ -600,7 +606,7 @@ local function pickTarget()
     local cands = {}
     for _, c in ipairs(crystalsFolder:GetChildren()) do
         local i = accessible(c)
-        if i and not isBlacklisted(i) and rarityAtLeast(i.rarity, cfg.minRarity) then
+        if i and not isBlacklisted(i) and rarityAtLeast(i.rarity, cfg.minRarity) and not aboveCeiling(c.Position) then
             local d = distanceTo(c.Position)
             if d <= cfg.workerMaxDist then
                 i.dist = d
@@ -705,7 +711,7 @@ end)
 -- ============================================================
 -- Movement
 -- ============================================================
-local movement = { flyBV = nil, speedConn = nil }
+local movement = { flyBV = nil, speedConn = nil, noclipSaved = {} }
 
 local function setSpeed(enabled, value)
     cfg.speedEnabled = enabled
@@ -737,19 +743,38 @@ local function setJump(enabled, value)
     end
 end
 
+local function restoreNoclip()
+    for part, hadCollide in pairs(movement.noclipSaved) do
+        if hadCollide and part.Parent then
+            pcall(function() part.CanCollide = true end)
+        end
+    end
+    table.clear(movement.noclipSaved)
+end
+
 local function setNoclip(v)
     cfg.noclip = v
     saveConfig()
+    if not v then
+        restoreNoclip()
+        return
+    end
     task.spawn(function()
         while cfg.noclip and alive() do
             local ch = lp.Character
             if ch then
                 for _, p in ipairs(ch:GetDescendants()) do
-                    if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
+                    if p:IsA("BasePart") then
+                        if movement.noclipSaved[p] == nil then
+                            movement.noclipSaved[p] = p.CanCollide
+                        end
+                        if p.CanCollide then p.CanCollide = false end
+                    end
                 end
             end
             task.wait(0.2)
         end
+        restoreNoclip()
     end)
 end
 
@@ -818,61 +843,14 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- Events: chests & gifts
+-- Events
+-- No game events are implemented yet; the tab is intentionally empty.
 -- ============================================================
-local function firePrompt(prompt)
-    if not prompt or not prompt.Enabled then return false end
-    if fireproximityprompt then
-        return pcall(fireproximityprompt, prompt)
-    end
-    return pcall(function()
-        prompt:InputHoldBegin()
-        task.wait(prompt.HoldDuration)
-        prompt:InputHoldEnd()
-    end)
-end
-
-local function fireNearestPrompts(folder, maxDist)
-    if not folder then return 0 end
-    local fired = 0
-    for _, obj in ipairs(folder:GetDescendants()) do
-        if obj:IsA("ProximityPrompt") and obj.Enabled then
-            local parent = obj.Parent
-            local pos = parent and parent:IsA("BasePart") and parent.Position
-            if pos and distanceTo(pos) <= maxDist then
-                if firePrompt(obj) then fired = fired + 1 end
-            end
-        end
-    end
-    return fired
-end
-
-task.spawn(function()
-    while alive() do
-        task.wait(1)
-        if cfg.autoChests then
-            pcall(function() fireNearestPrompts(workspace:FindFirstChild("Chests"), 12) end)
-        end
-        if cfg.autoGifts then
-            pcall(function()
-                for _, obj in ipairs(workspace:GetChildren()) do
-                    if obj:IsA("Model") then
-                        local prompt = obj:FindFirstChild("GiftPrompt", true)
-                        if prompt and prompt.Enabled and obj:FindFirstChild("HumanoidRootPart") then
-                            local pos = obj.HumanoidRootPart.Position
-                            if distanceTo(pos) <= 12 then firePrompt(prompt) end
-                        end
-                    end
-                end
-            end)
-        end
-    end
-end)
 
 -- ============================================================
 -- UI: ESP
 -- ============================================================
-local espSection = espTab:Section({ Title = "Crystal ESP", Icon = "gem", Box = true, BoxBorder = true, Opened = true })
+local espSection = espTab:Section({ Title = "Crystal ESP", Icon = "gem", Box = true, BoxBorder = true, Opened = false })
 local espStatsLabel
 
 espSection:Toggle({
@@ -931,7 +909,7 @@ espSection:Input({
 })
 espStatsLabel = espSection:Paragraph({ Title = "Tracking: 0 | Shown: 0" })
 
-local hlSection = espTab:Section({ Title = "Highlight filter", Icon = "highlighter", Box = true, BoxBorder = true, Opened = true })
+local hlSection = espTab:Section({ Title = "Highlight filter", Icon = "highlighter", Box = true, BoxBorder = true, Opened = false })
 local hlDropdown
 
 hlSection:Toggle({
@@ -987,21 +965,10 @@ hlSection:Slider({
     Callback = function(v) cfg.hlWeightMax = v; saveConfig() end,
 })
 
-local incomeSection = espTab:Section({ Title = "Plot income", Icon = "coins", Box = true, BoxBorder = true, Opened = true })
-local incomeLabel = incomeSection:Paragraph({ Title = "Bank rate: --" })
-incomeSection:Button({
-    Title = "Refresh income data",
-    Callback = function()
-        local factor, sum, rate = refreshIncome(), incomeCache.sum, incomeCache.rate
-        incomeLabel:SetTitle(string.format("Bank rate: %s/s | base value: %s | factor: %s",
-            formatShort(rate), formatShort(sum), factor and string.format("%.6f", factor) or "--"))
-    end,
-})
-
 -- ============================================================
 -- UI: Teleports
 -- ============================================================
-local topSection = teleportsTab:Section({ Title = "Top crystals", Icon = "trophy", Box = true, BoxBorder = true, Opened = true })
+local topSection = teleportsTab:Section({ Title = "Top crystals", Icon = "trophy", Box = true, BoxBorder = true, Opened = false })
 
 local function valueFmt(i) return formatShort(i.value) .. "$" end
 local function weightFmt(i) return string.format("%.1fkg", i.weight) end
@@ -1028,7 +995,7 @@ for rank = 1, 3 do
     })
 end
 
-local tpSection = teleportsTab:Section({ Title = "Locations", Icon = "crosshair", Box = true, BoxBorder = true, Opened = true })
+local tpSection = teleportsTab:Section({ Title = "Locations", Icon = "crosshair", Box = true, BoxBorder = true, Opened = false })
 for _, name in ipairs({ "Town", "Trader", "Plot", "Uncommon Mine", "Rare Mine", "Highest Crystal" }) do
     tpSection:Button({
         Title = "TP " .. name,
@@ -1044,7 +1011,7 @@ tpSection:Button({
 -- ============================================================
 -- UI: Autofarm
 -- ============================================================
-local farmSection = farmTab:Section({ Title = "Autofarm Crystals", Icon = "gem", Box = true, BoxBorder = true, Opened = true })
+local farmSection = farmTab:Section({ Title = "Autofarm Crystals", Icon = "gem", Box = true, BoxBorder = true, Opened = false })
 local statusLabel
 
 farmSection:Toggle({
@@ -1081,6 +1048,13 @@ farmSection:Slider({
     Step = 5,
     Callback = function(v) cfg.coldMargin = v; saveConfig() end,
 })
+farmSection:Slider({
+    Title = "Max altitude (0 = off)",
+    Desc = "Ignore crystals above this height (bugged sky crystals)",
+    Value = { Min = 0, Max = 2000, Default = cfg.maxAltitude },
+    Step = 25,
+    Callback = function(v) cfg.maxAltitude = v; saveConfig() end,
+})
 statusLabel = farmSection:Paragraph({ Title = "Status: idle" })
 farmSection:Button({
     Title = "Sell now",
@@ -1090,7 +1064,7 @@ farmSection:Button({
     end,
 })
 
-local farmInfo = farmTab:Section({ Title = "Cold info", Icon = "snowflake", Box = true, BoxBorder = true, Opened = true })
+local farmInfo = farmTab:Section({ Title = "Cold info", Icon = "snowflake", Box = true, BoxBorder = true, Opened = false })
 local coldLabel = farmInfo:Paragraph({ Title = "Warmth: --" })
 farmInfo:Button({
     Title = "Update cold info",
@@ -1103,7 +1077,7 @@ farmInfo:Button({
 -- ============================================================
 -- UI: Movement
 -- ============================================================
-local moveSection = moveTab:Section({ Title = "Movement", Icon = "zap", Box = true, BoxBorder = true, Opened = true })
+local moveSection = moveTab:Section({ Title = "Movement", Icon = "zap", Box = true, BoxBorder = true, Opened = false })
 moveSection:Toggle({
     Title = "Speed boost",
     Value = cfg.speedEnabled,
@@ -1150,7 +1124,7 @@ moveSection:Slider({
     Callback = function(v) cfg.flySpeed = v; saveConfig() end,
 })
 
-local protectSection = moveTab:Section({ Title = "Protection", Icon = "shield", Box = true, BoxBorder = true, Opened = true })
+local protectSection = moveTab:Section({ Title = "Protection", Icon = "shield", Box = true, BoxBorder = true, Opened = false })
 protectSection:Toggle({
     Title = "Fall protection",
     Desc = "No ragdoll / fall damage on landing",
@@ -1160,24 +1134,13 @@ protectSection:Toggle({
 
 -- ============================================================
 -- UI: Events
+-- Nothing to place here yet.
 -- ============================================================
-local eventSection = eventsTab:Section({ Title = "Auto collect", Icon = "calendar", Box = true, BoxBorder = true, Opened = true })
-eventSection:Toggle({
-    Title = "Auto chests",
-    Value = cfg.autoChests,
-    Callback = function(v) cfg.autoChests = v; saveConfig() end,
-})
-eventSection:Toggle({
-    Title = "Auto gifts",
-    Value = cfg.autoGifts,
-    Callback = function(v) cfg.autoGifts = v; saveConfig() end,
-})
-eventSection:Paragraph({ Title = "Chests and gift prompts are opened automatically when nearby." })
 
 -- ============================================================
 -- UI: Settings
 -- ============================================================
-local setSection = settingsTab:Section({ Title = "Menu", Icon = "wrench", Box = true, BoxBorder = true, Opened = true })
+local setSection = settingsTab:Section({ Title = "Menu", Icon = "wrench", Box = true, BoxBorder = true, Opened = false })
 local menuKeyElement = setSection:Keybind({
     Title = "Menu keybind",
     Value = cfg.menuKey,
@@ -1204,7 +1167,7 @@ if #themeNames > 0 then
     })
 end
 
-local cfgSection = settingsTab:Section({ Title = "Configuration", Icon = "folder-cog", Box = true, BoxBorder = true, Opened = true })
+local cfgSection = settingsTab:Section({ Title = "Configuration", Icon = "folder-cog", Box = true, BoxBorder = true, Opened = false })
 cfgSection:Paragraph({ Title = "Config: " .. CONFIG_PATH })
 cfgSection:Button({
     Title = "Reset config",
@@ -1232,7 +1195,7 @@ end)
 -- ============================================================
 -- UI: Other
 -- ============================================================
-local otherSection = otherTab:Section({ Title = "Performance", Icon = "gauge", Box = true, BoxBorder = true, Opened = true })
+local otherSection = otherTab:Section({ Title = "Performance", Icon = "gauge", Box = true, BoxBorder = true, Opened = false })
 otherSection:Toggle({
     Title = "FPS boost",
     Value = cfg.fpsEnabled,
@@ -1262,6 +1225,10 @@ otherSection:Button({
     Title = "Unload script",
     Callback = function()
         getgenv().MaM2Token = nil
+        pcall(restoreNoclip)
+        setFly(false)
+        local hum = lp.Character and lp.Character:FindFirstChildWhichIsA("Humanoid")
+        if hum then hum.WalkSpeed = num(lp:GetAttribute("WalkBase")) > 0 and num(lp:GetAttribute("WalkBase")) or 25 end
         pcall(function() Window:Destroy() end)
     end,
 })
@@ -1269,7 +1236,7 @@ otherSection:Button({
 -- ============================================================
 -- UI: Debug
 -- ============================================================
-local debugSection = debugTab:Section({ Title = "Diagnostics", Icon = "bug", Box = true, BoxBorder = true, Opened = true })
+local debugSection = debugTab:Section({ Title = "Diagnostics", Icon = "bug", Box = true, BoxBorder = true, Opened = false })
 local debugOut = debugSection:Paragraph({ Title = "..." })
 
 local function dbg(text)
@@ -1392,9 +1359,6 @@ task.spawn(function()
             statusLabel:SetTitle("Status: " .. stats.status)
             local total = #crystalsFolder:GetChildren()
             espStatsLabel:SetTitle(string.format("Tracking: %d | Shown: %d", total, espShown))
-            incomeLabel:SetTitle(string.format("Bank rate: %s/s | base value: %s | factor: %s",
-                formatShort(incomeCache.rate), formatShort(incomeCache.sum),
-                incomeCache.factor and string.format("%.6f", incomeCache.factor) or "--"))
         end)
     end
 end)
