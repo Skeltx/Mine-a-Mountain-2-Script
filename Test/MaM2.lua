@@ -1,6 +1,6 @@
 --[[
     Mine a Mountain 2 — script by Skeltx
-    v0.3 (dev)
+    v0.4 (dev)
     Features: crystal ESP (value/weight/income), teleports, autofarm, movement, events, settings.
 ]]
 
@@ -61,6 +61,8 @@ local cfg = {
     considerCold = true,
     coldMargin = 15,
     maxAltitude = 450,
+    minAltitude = 0,
+    instantMine = false,
 
     -- Demolition (systematic mountain wipe)
     demoEnabled = false,
@@ -168,6 +170,11 @@ end
 -- Bugged crystals may spawn high above the map; never target them.
 local function aboveCeiling(pos)
     return (cfg.maxAltitude or 0) > 0 and pos.Y > cfg.maxAltitude
+end
+
+-- Underground / under-map crystals (below the configured floor).
+local function belowFloor(pos)
+    return pos.Y < (cfg.minAltitude or 0)
 end
 
 local rayParams = RaycastParams.new()
@@ -544,7 +551,7 @@ local function topCrystal(scoreFn, rank)
     local list = {}
     for _, c in ipairs(crystalsFolder:GetChildren()) do
         local i = accessible(c)
-        if i and not i.broken and not aboveCeiling(c.Position) then
+        if i and not i.broken and not aboveCeiling(c.Position) and not belowFloor(c.Position) then
             i.score = scoreFn(i)
             list[#list + 1] = i
         end
@@ -708,7 +715,7 @@ local function pickTarget()
     local cands = {}
     for _, c in ipairs(crystalsFolder:GetChildren()) do
         local i = accessible(c)
-        if i and not isBlacklisted(i) and rarityAtLeast(i.rarity, cfg.minRarity) and not aboveCeiling(c.Position) then
+        if i and not isBlacklisted(i) and rarityAtLeast(i.rarity, cfg.minRarity) and not aboveCeiling(c.Position) and not belowFloor(c.Position) then
             local d = distanceTo(c.Position)
             if d <= cfg.workerMaxDist then
                 i.dist = d
@@ -748,7 +755,7 @@ local function buildDemoList()
     local baseY = math.huge
     for _, c in ipairs(crystalsFolder:GetChildren()) do
         local i = accessible(c)
-        if i and not i.broken and not aboveCeiling(c.Position) then
+        if i and not i.broken and not aboveCeiling(c.Position) and not belowFloor(c.Position) then
             local p = c.Position
             if p.Y < baseY then baseY = p.Y end
             items[#items + 1] = i
@@ -872,8 +879,32 @@ end
 local function mineTarget(i, coldGuard)
     local before = collectSignal
     if not teleportTo(i.inst.Position) then return false, "teleport" end
-    task.wait(0.3)
+    task.wait(cfg.instantMine and 0.05 or 0.3)
     local hits = math.max(1, math.ceil(num(i.hp) / 25))
+
+    -- Instant mine: fire the proximity prompt directly (skips the hold timer).
+    if cfg.instantMine then
+        local prompt = i.inst:FindFirstChild("CollectPrompt")
+        local deadline = os.clock() + math.min(6, hits * 0.15 + 1.5)
+        while os.clock() < deadline do
+            if coldGuard and isFreezing() then
+                return false, "freezing"
+            end
+            if prompt and prompt.Enabled and fireproximityprompt then
+                pcall(fireproximityprompt, prompt)
+            else
+                pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.E, false, game) end)
+                task.wait(0.05)
+                pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
+            end
+            task.wait(0.08)
+            if collectSignal > before then return true, "ok" end
+            if not i.inst.Parent then return true, "gone" end
+            prompt = i.inst:FindFirstChild("CollectPrompt") or prompt
+        end
+        return false, "timeout"
+    end
+
     local deadline = os.clock() + hits * 0.9 + 1.5
     while os.clock() < deadline do
         if coldGuard and isFreezing() then
@@ -1313,6 +1344,19 @@ farmSection:Slider({
     Value = { Min = 0, Max = 2000, Default = cfg.maxAltitude },
     Step = 25,
     Callback = function(v) cfg.maxAltitude = v; saveConfig() end,
+})
+farmSection:Slider({
+    Title = "Min altitude",
+    Desc = "Ignore crystals below this height (under the map)",
+    Value = { Min = -500, Max = 500, Default = cfg.minAltitude },
+    Step = 5,
+    Callback = function(v) cfg.minAltitude = v; saveConfig() end,
+})
+farmSection:Toggle({
+    Title = "Instant mine",
+    Desc = "Fire the mining prompt directly instead of holding E",
+    Value = cfg.instantMine,
+    Callback = function(v) cfg.instantMine = v; saveConfig() end,
 })
 statusLabel = farmSection:Paragraph({ Title = "Status: idle" })
 farmSection:Button({
