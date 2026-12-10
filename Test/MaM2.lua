@@ -1,6 +1,6 @@
 --[[
     Mine a Mountain 2 — script by Skeltx
-    v0.2 (dev)
+    v0.3 (dev)
     Features: crystal ESP (value/weight/income), teleports, autofarm, movement, events, settings.
 ]]
 
@@ -61,6 +61,22 @@ local cfg = {
     considerCold = true,
     coldMargin = 15,
     maxAltitude = 450,
+
+    -- Demolition (systematic mountain wipe)
+    demoEnabled = false,
+    demoPattern = "Pillars",
+    demoAxis = "Vertical",
+    demoStart = "Ground",
+    demoStartHeight = 120,
+    demoPillarOrder = "Bottom",
+    demoCold = true,
+
+    -- Skipped crystals
+    skipEsp = false,
+    skipAutoExclude = false,
+
+    -- Teleports
+    clickTP = false,
 
     -- Movement
     speedEnabled = false,
@@ -154,9 +170,34 @@ local function aboveCeiling(pos)
     return (cfg.maxAltitude or 0) > 0 and pos.Y > cfg.maxAltitude
 end
 
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+
+-- The server rejects mid-air teleports (character snaps back), so every
+-- teleport is projected onto the floor below the target point.
+local function floorPos(pos)
+    rayParams.FilterDescendantsInstances = { lp.Character, crystalsFolder }
+    local function cast(fromY, dist)
+        local origin = Vector3.new(pos.X, fromY, pos.Z)
+        local ok, hit = pcall(function()
+            return workspace:Raycast(origin, Vector3.new(0, -dist, 0), rayParams)
+        end)
+        return ok and hit or nil
+    end
+    -- Prefer the floor just under the target (tunnels / mines), then fall back
+    -- to a long ray from high above (floating crystals).
+    local hit = cast(pos.Y + 6, 90) or cast(pos.Y + 300, 900)
+    if hit then
+        return Vector3.new(pos.X, hit.Position.Y, pos.Z)
+    end
+    return pos
+end
+
 local function teleportTo(pos, offset)
     local h = hrp()
     if not h then return false end
+    pos = floorPos(pos)
     offset = offset or Vector3.new(0, 3, 0)
     local ok = pcall(function() h.CFrame = CFrame.new(pos + offset) end)
     task.wait(0.4)
@@ -322,7 +363,11 @@ local espFolder = Instance.new("Folder")
 espFolder.Name = "MaM2_ESP"
 espFolder.Parent = workspace
 
-local espState = { billboards = {}, highlights = {} }
+local espState = { billboards = {}, highlights = {}, skipped = {} }
+
+-- Crystals the worker gave up on. Weak keys: vanished crystals drop out.
+local skipped = setmetatable({}, { __mode = "k" })
+local excluded = setmetatable({}, { __mode = "k" })
 
 local function clearESP()
     for _, bb in pairs(espState.billboards) do pcall(function() bb:Destroy() end) end
@@ -461,6 +506,34 @@ local espLoop = task.spawn(function()
                 espState.highlights[inst] = nil
             end
         end
+
+        -- skipped crystals: red outlines so they can be mined by hand
+        local seenSkip = {}
+        if cfg.skipEsp then
+            for inst in pairs(skipped) do
+                if inst.Parent then
+                    seenSkip[inst] = true
+                    if not espState.skipped[inst] then
+                        local hl = Instance.new("Highlight")
+                        hl.Name = "MaM2_Skip"
+                        hl.Adornee = inst
+                        hl.FillColor = Color3.fromRGB(255, 45, 45)
+                        hl.FillTransparency = 0.35
+                        hl.OutlineColor = Color3.fromRGB(255, 0, 0)
+                        hl.OutlineTransparency = 0
+                        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                        hl.Parent = espFolder
+                        espState.skipped[inst] = hl
+                    end
+                end
+            end
+        end
+        for inst, hl in pairs(espState.skipped) do
+            if not seenSkip[inst] then
+                pcall(function() hl:Destroy() end)
+                espState.skipped[inst] = nil
+            end
+        end
     end
 end)
 
@@ -544,22 +617,37 @@ local function tpLocation(name)
 end
 
 -- Aim teleport: raycast from the cursor and jump to the crystal under it.
-local function aimTeleport()
+local function crystalUnderCursor()
     local mouse = lp:GetMouse()
     local target = mouse and mouse.Target
-    if not target then return false end
+    if not target then return nil end
     local inst = target
     while inst and inst ~= workspace do
         if inst:IsDescendantOf(crystalsFolder) and inst:IsA("MeshPart") then
             local i = accessible(inst)
-            if i then
-                return teleportTo(inst.Position)
-            end
+            if i then return i end
         end
         inst = inst.Parent
     end
-    return false
+    return nil
 end
+
+local function aimTeleport()
+    local i = crystalUnderCursor()
+    if not i then return false end
+    return teleportTo(i.inst.Position)
+end
+
+-- "Teleport on click": left click on a crystal jumps to it (UI clicks ignored).
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed or not cfg.clickTP then return end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    if UserInputService:GetFocusedTextBox() then return end
+    local i = crystalUnderCursor()
+    if i then
+        teleportTo(i.inst.Position)
+    end
+end)
 
 -- ============================================================
 -- Cold / warmth
@@ -597,7 +685,21 @@ end
 local blacklist = {}
 local failsStreak = 0
 
+-- Per-crystal attempt counter; 3 failures in a row park the crystal in the
+-- skip list so the worker stops wasting time on it.
+local attempts = setmetatable({}, { __mode = "k" })
+
+local function skipCrystal(inst)
+    if not inst then return end
+    skipped[inst] = true
+    attempts[inst] = nil
+    if cfg.skipAutoExclude then
+        excluded[inst] = true
+    end
+end
+
 local function isBlacklisted(i)
+    if skipped[i.inst] or excluded[i.inst] then return true end
     local t = blacklist[i.template]
     return t and os.clock() - t < 60
 end
@@ -623,20 +725,158 @@ local function pickTarget()
     return cands[1]
 end
 
+local function shuffle(t)
+    for i = #t, 2, -1 do
+        local j = math.random(i)
+        t[i], t[j] = t[j], t[i]
+    end
+end
+
+-- Mountain demolition: wipe the whole mountain in a fixed geometric order.
+local demoState = { list = {}, index = 1, key = "" }
+
+local function demoKey()
+    return table.concat({
+        cfg.demoPattern, cfg.demoAxis, cfg.demoStart,
+        tostring(cfg.demoStartHeight), cfg.demoPillarOrder,
+        tostring(cfg.maxAltitude),
+    }, "|")
+end
+
+local function buildDemoList()
+    local items = {}
+    local baseY = math.huge
+    for _, c in ipairs(crystalsFolder:GetChildren()) do
+        local i = accessible(c)
+        if i and not i.broken and not aboveCeiling(c.Position) then
+            local p = c.Position
+            if p.Y < baseY then baseY = p.Y end
+            items[#items + 1] = i
+        end
+    end
+    if #items == 0 then return {} end
+
+    local h = hrp()
+    local playerPos = h and h.Position or Vector3.zero
+    local cell, band = 24, 24
+    local groups, order = {}, {}
+
+    local function groupKey(p)
+        if cfg.demoPattern == "Layers" then
+            if cfg.demoAxis == "Vertical" then
+                return string.format("Y%d", math.floor((p.Y - baseY) / band))
+            end
+            return string.format("X%d", math.floor(p.X / cell))
+        elseif cfg.demoAxis == "Vertical" then
+            return string.format("%d:%d", math.floor(p.X / cell), math.floor(p.Z / cell))
+        end
+        return string.format("Y%d:%d", math.floor(p.Y / band), math.floor(p.Z / cell))
+    end
+
+    for _, i in ipairs(items) do
+        local p = i.inst.Position
+        local k = groupKey(p)
+        local g = groups[k]
+        if not g then
+            g = { list = {}, sum = Vector3.zero, minY = math.huge, maxY = -math.huge }
+            groups[k] = g
+            order[#order + 1] = g
+        end
+        g.list[#g.list + 1] = i
+        g.sum = g.sum + p
+        g.minY = math.min(g.minY, p.Y)
+        g.maxY = math.max(g.maxY, p.Y)
+    end
+
+    for _, g in ipairs(order) do
+        g.center = g.sum / #g.list
+        g.anchorY = (cfg.demoPattern == "Layers") and g.center.Y or g.minY
+
+        local mode = cfg.demoPillarOrder
+        if cfg.demoStart == "Random" then
+            mode = "Random"
+        elseif cfg.demoStart == "Anywhere" then
+            mode = "Nearest"
+        end
+
+        if mode == "Random" then
+            shuffle(g.list)
+        elseif mode == "Nearest" then
+            table.sort(g.list, function(a, b)
+                return (a.inst.Position - playerPos).Magnitude < (b.inst.Position - playerPos).Magnitude
+            end)
+        elseif cfg.demoPattern == "Pillars" and cfg.demoAxis == "Vertical" then
+            if mode == "Top" then
+                table.sort(g.list, function(a, b) return a.inst.Position.Y > b.inst.Position.Y end)
+            else
+                table.sort(g.list, function(a, b) return a.inst.Position.Y < b.inst.Position.Y end)
+            end
+        else
+            if cfg.demoStart == "Top" then
+                table.sort(g.list, function(a, b) return a.inst.Position.X > b.inst.Position.X end)
+            else
+                table.sort(g.list, function(a, b) return a.inst.Position.X < b.inst.Position.X end)
+            end
+        end
+    end
+
+    if cfg.demoStart == "Ground" then
+        table.sort(order, function(a, b) return a.anchorY < b.anchorY end)
+    elseif cfg.demoStart == "Top" then
+        table.sort(order, function(a, b) return a.anchorY > b.anchorY end)
+    elseif cfg.demoStart == "Height" then
+        local target = cfg.demoStartHeight
+        table.sort(order, function(a, b)
+            return math.abs(a.anchorY - target) < math.abs(b.anchorY - target)
+        end)
+    elseif cfg.demoStart == "Random" then
+        shuffle(order)
+    else
+        table.sort(order, function(a, b)
+            return (a.center - playerPos).Magnitude < (b.center - playerPos).Magnitude
+        end)
+    end
+
+    local out = {}
+    for _, g in ipairs(order) do
+        for _, i in ipairs(g.list) do
+            out[#out + 1] = i
+        end
+    end
+    return out
+end
+
+local function nextDemoTarget()
+    local key = demoKey()
+    if key ~= demoState.key or demoState.index > #demoState.list then
+        demoState.key = key
+        demoState.list = buildDemoList()
+        demoState.index = 1
+    end
+    while demoState.index <= #demoState.list do
+        local i = demoState.list[demoState.index]
+        demoState.index = demoState.index + 1
+        if i.inst.Parent and not i.broken and not excluded[i.inst] and not skipped[i.inst] then
+            return i
+        end
+    end
+    return nil
+end
+
 local function holdEFor(seconds)
     pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.E, false, game) end)
     task.wait(seconds)
     pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
 end
 
-local function mineTarget(i)
+local function mineTarget(i, coldGuard)
     local before = collectSignal
     if not teleportTo(i.inst.Position) then return false, "teleport" end
     task.wait(0.3)
     local hits = math.max(1, math.ceil(num(i.hp) / 25))
     local deadline = os.clock() + hits * 0.9 + 1.5
     while os.clock() < deadline do
-        if cfg.considerCold and isFreezing() then
+        if coldGuard and isFreezing() then
             pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
             return false, "freezing"
         end
@@ -670,7 +910,8 @@ local workerLoop = task.spawn(function()
         if not cfg.workerEnabled then
             stats.status = "disabled"
         else
-            if cfg.considerCold and isFreezing() then
+            local coldGuard = cfg.demoEnabled and cfg.demoCold or cfg.considerCold
+            if coldGuard and isFreezing() then
                 pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
                 warmUp()
             else
@@ -682,24 +923,36 @@ local workerLoop = task.spawn(function()
                     table.clear(blacklist)
                     stats.status = ok and "sold" or "sell failed"
                 else
-                    local target = pickTarget()
+                    local target = cfg.demoEnabled and nextDemoTarget() or pickTarget()
+                    if target and coldGuard and tooCold(target.inst.Position) then
+                        stats.status = "cold: skipped high crystal"
+                        target = nil
+                    end
                     if target then
-                        stats.status = "mining: " .. target.name
-                        local ok, reason = mineTarget(target)
+                        stats.status = (cfg.demoEnabled and "demolition: " or "mining: ") .. target.name
+                        local ok, reason = mineTarget(target, coldGuard)
                         if ok then
                             stats.status = "collected: " .. target.name
                             failsStreak = 0
+                            attempts[target.inst] = nil
                         else
                             if reason == "freezing" then
                                 warmUp()
-                            else
+                            elseif reason ~= "gone" then
                                 blacklist[target.template] = os.clock()
                                 failsStreak = failsStreak + 1
-                                stats.status = "failed (" .. tostring(reason) .. "): " .. target.name
+                                local n = (attempts[target.inst] or 0) + 1
+                                attempts[target.inst] = n
+                                if n >= 3 then
+                                    skipCrystal(target.inst)
+                                    stats.status = "skipped 3x: " .. target.name
+                                else
+                                    stats.status = "failed (" .. tostring(reason) .. "): " .. target.name
+                                end
                             end
                         end
                     else
-                        stats.status = "no accessible crystals"
+                        stats.status = cfg.demoEnabled and "demolition: done, rescanning" or "no accessible crystals"
                         task.wait(0.8)
                     end
                 end
@@ -1007,6 +1260,12 @@ tpSection:Button({
     Title = "TP to aimed crystal",
     Callback = function() aimTeleport() end,
 })
+tpSection:Toggle({
+    Title = "TP on click",
+    Desc = "Left click a crystal to teleport to it",
+    Value = cfg.clickTP,
+    Callback = function(v) cfg.clickTP = v; saveConfig() end,
+})
 
 -- ============================================================
 -- UI: Autofarm
@@ -1071,6 +1330,112 @@ farmInfo:Button({
     Callback = function()
         coldLabel:SetTitle(string.format("Freezing: %s | Cold limit: %s | Warmth lvl: %s",
             tostring(isFreezing()), tostring(num(lp:GetAttribute("ColdLimit"))), tostring(num(lp:GetAttribute("WarmthLevel")))))
+    end,
+})
+
+-- ============================================================
+-- UI: Demolition & skipped crystals
+-- ============================================================
+local demoSection = farmTab:Section({ Title = "Mountain demolition", Icon = "mountain", Box = true, BoxBorder = true, Opened = false })
+local demoHeightSlider
+
+local function refreshHeightVisibility()
+    if not demoHeightSlider then return end
+    local frame = demoHeightSlider.SliderFrame or demoHeightSlider.ElementFrame
+    if frame and frame:IsA("GuiObject") then
+        pcall(function() frame.Visible = (cfg.demoStart == "Height") end)
+    end
+end
+
+demoSection:Toggle({
+    Title = "Demolition mode",
+    Desc = "Wipe the whole mountain in a geometric order (worker must be on)",
+    Value = cfg.demoEnabled,
+    Callback = function(v) cfg.demoEnabled = v; saveConfig() end,
+})
+demoSection:Dropdown({
+    Title = "Pattern",
+    Desc = "Pillars = columns/tunnels, layers = slices",
+    Values = { "Pillars", "Layers" },
+    Value = cfg.demoPattern,
+    Callback = function(v) cfg.demoPattern = v; saveConfig() end,
+})
+demoSection:Dropdown({
+    Title = "Axis",
+    Desc = "Vertical = pillars, horizontal = tunnels",
+    Values = { "Vertical", "Horizontal" },
+    Value = cfg.demoAxis,
+    Callback = function(v) cfg.demoAxis = v; saveConfig() end,
+})
+demoSection:Dropdown({
+    Title = "Start from",
+    Values = { "Ground", "Top", "Anywhere", "Height", "Random" },
+    Value = cfg.demoStart,
+    Callback = function(v) cfg.demoStart = v; saveConfig(); refreshHeightVisibility() end,
+})
+demoHeightSlider = demoSection:Slider({
+    Title = "Start height",
+    Value = { Min = 0, Max = 800, Default = cfg.demoStartHeight },
+    Step = 5,
+    Callback = function(v) cfg.demoStartHeight = v; saveConfig() end,
+})
+demoSection:Dropdown({
+    Title = "Inside pillar",
+    Desc = "Bottom / top / random / nearest height",
+    Values = { "Bottom", "Top", "Random", "Nearest" },
+    Value = cfg.demoPillarOrder,
+    Callback = function(v) cfg.demoPillarOrder = v; saveConfig() end,
+})
+demoSection:Toggle({
+    Title = "Cold protection",
+    Desc = "Warm up in town and skip freezing crystals",
+    Value = cfg.demoCold,
+    Callback = function(v) cfg.demoCold = v; saveConfig() end,
+})
+refreshHeightVisibility()
+
+local skipSection = farmTab:Section({ Title = "Skipped crystals", Icon = "triangle-alert", Box = true, BoxBorder = true, Opened = false })
+local skipLabel = skipSection:Paragraph({ Title = "Skipped: 0 | excluded: 0" })
+
+local function countKeys(t)
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+end
+
+skipSection:Toggle({
+    Title = "ESP for skipped",
+    Desc = "Red outlines for crystals the worker gave up on",
+    Value = cfg.skipEsp,
+    Callback = function(v) cfg.skipEsp = v; saveConfig() end,
+})
+skipSection:Toggle({
+    Title = "Auto-exclude skipped",
+    Desc = "Script ignores them immediately",
+    Value = cfg.skipAutoExclude,
+    Callback = function(v) cfg.skipAutoExclude = v; saveConfig() end,
+})
+skipSection:Button({
+    Title = "Exclude skipped crystals",
+    Callback = function()
+        for inst in pairs(skipped) do excluded[inst] = true end
+        table.clear(skipped)
+        skipLabel:SetTitle(string.format("Skipped: %d | excluded: %d", countKeys(skipped), countKeys(excluded)))
+    end,
+})
+skipSection:Button({
+    Title = "Clear skipped list",
+    Callback = function()
+        table.clear(skipped)
+        table.clear(attempts)
+        skipLabel:SetTitle(string.format("Skipped: %d | excluded: %d", countKeys(skipped), countKeys(excluded)))
+    end,
+})
+skipSection:Button({
+    Title = "Clear exclusions",
+    Callback = function()
+        table.clear(excluded)
+        skipLabel:SetTitle(string.format("Skipped: %d | excluded: %d", countKeys(skipped), countKeys(excluded)))
     end,
 })
 
@@ -1359,6 +1724,7 @@ task.spawn(function()
             statusLabel:SetTitle("Status: " .. stats.status)
             local total = #crystalsFolder:GetChildren()
             espStatsLabel:SetTitle(string.format("Tracking: %d | Shown: %d", total, espShown))
+            skipLabel:SetTitle(string.format("Skipped: %d | excluded: %d", countKeys(skipped), countKeys(excluded)))
         end)
     end
 end)
