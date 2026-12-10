@@ -82,6 +82,7 @@ local cfg = {
     -- Teleports
     clickTP = false,
     tpStop = "",
+    tpSpeed = 35,
 
     -- Movement
     speedEnabled = false,
@@ -243,21 +244,18 @@ local function teleportTo(pos, offset)
     return ok and h2 ~= nil and (h2.Position - pos).Magnitude < 16
 end
 
--- Teleporting straight into a gondola stop gets snapped back: the game only
--- accepts movement it can follow. Move in short CFrame steps instead, so the
--- character "runs" the whole way and the server never sees a jump.
-local function smoothTeleport(target, step, delay)
-    step = step or 6
-    delay = delay or (1 / 45)
+-- Long jumps get reverted by the game, so far targets are covered on foot:
+-- one small CFrame step per frame at a speed that looks like normal running.
+local function smoothTeleport(target, speed)
+    speed = tonumber(speed) or tonumber(cfg.tpSpeed) or 35
+    speed = math.clamp(speed, 5, 400)
     local root = hrp()
     if not root then return false end
     local start = root.Position
     local total = (target - start).Magnitude
-    if total < 2 then return true end
-    if total > 8000 then
-        return teleportTo(target)
-    end
-    local steps = math.clamp(math.ceil(total / step), 1, 900)
+    if total < 3 then return true end
+    local stepLen = math.max(0.4, speed / 60)
+    local steps = math.ceil(total / stepLen)
     local delta = (target - start) / steps
     local pos = start
     for i = 1, steps do
@@ -268,15 +266,34 @@ local function smoothTeleport(target, step, delay)
         pcall(function()
             r.AssemblyLinearVelocity = Vector3.zero
         end)
-        if i % 20 == 0 or i == steps then
-            task.wait(delay)
-        else
-            task.wait()
-        end
+        task.wait()
     end
-    task.wait(0.15)
+    task.wait(0.35)
     local done = hrp()
-    return done ~= nil and (done.Position - target).Magnitude < 40
+    if not done then return false end
+    local arrived = (done.Position - target).Magnitude < 100
+    if not arrived then
+        pcall(function()
+            WindUI:Notify({
+                Title = "Teleport reverted",
+                Content = "The game pulled you back. Lower TP speed in Movement.",
+                Duration = 6,
+            })
+        end)
+    end
+    return arrived
+end
+
+-- Instant jump first (fast when the game allows it); if it got reverted,
+-- repeat the whole trip step by step.
+local function travelTo(target)
+    target = floorPos(target)
+    if teleportTo(target) then
+        return true
+    end
+    local root = hrp()
+    if not root then return false end
+    return smoothTeleport(target)
 end
 
 local function findPath(path)
@@ -653,7 +670,7 @@ end
 
 tpToCrystal = function(i)
     if not i then return false end
-    return teleportTo(i.inst.Position)
+    return travelTo(i.inst.Position)
 end
 
 -- Gondola stops are regenerated with every map, so mine teleports read the
@@ -727,7 +744,7 @@ local function tpLocation(name)
     if not getter then return false end
     local pos = getter()
     if not pos then return false end
-    return teleportTo(pos)
+    return travelTo(pos)
 end
 
 -- Aim teleport: raycast from the cursor and jump to the crystal under it.
@@ -767,7 +784,7 @@ end
 local function cursorTeleport()
     local pos = cursorWorldPos()
     if not pos then return false end
-    return teleportTo(pos + Vector3.new(0, 3, 0))
+    return travelTo(pos + Vector3.new(0, 3, 0))
 end
 
 UserInputService.InputBegan:Connect(function(input, processed)
@@ -1574,7 +1591,7 @@ mineSection:Button({
         if not name then return end
         local pos = stopPos(name)
         if pos then
-            smoothTeleport(floorPos(pos))
+            travelTo(pos)
         end
     end,
 })
@@ -1835,6 +1852,13 @@ moveSection:Toggle({
     Desc = "Press T to teleport wherever the mouse points",
     Value = cfg.clickTP,
     Callback = function(v) cfg.clickTP = v; saveConfig() end,
+})
+moveSection:Slider({
+    Title = "TP speed",
+    Desc = "Long trips walk at this speed; lower it if the game pulls you back",
+    Value = { Min = 10, Max = 300, Default = cfg.tpSpeed },
+    Step = 5,
+    Callback = function(v) cfg.tpSpeed = v; saveConfig() end,
 })
 
 local protectSection = moveTab:Section({ Title = "Protection", Icon = "shield", Box = true, BoxBorder = true, Opened = false })
