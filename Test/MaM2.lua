@@ -1,6 +1,6 @@
 --[[
     Mine a Mountain 2 — script by Skeltx
-    v0.7 (dev)
+    v0.8 (dev)
     Features: crystal ESP (value/weight/income), teleports, autofarm, mountain demolition, movement, settings.
 ]]
 
@@ -479,6 +479,20 @@ local espState = { billboards = {}, highlights = {}, skipped = {} }
 local skipped = setmetatable({}, { __mode = "k" })
 local excluded = setmetatable({}, { __mode = "k" })
 
+-- Crystals whose teleport was reverted. Retrying the same spot forever looks
+-- like "the worker stopped", so each failure parks the crystal for a while.
+local tpCooldown = setmetatable({}, { __mode = "k" })
+local TP_COOLDOWN = 8
+local function tpCooling(inst)
+    local t = tpCooldown[inst]
+    if not t then return false end
+    if os.clock() - t > TP_COOLDOWN then
+        tpCooldown[inst] = nil
+        return false
+    end
+    return true
+end
+
 local function clearESP()
     for _, bb in pairs(espState.billboards) do pcall(function() bb:Destroy() end) end
     espState.billboards = {}
@@ -858,7 +872,7 @@ local function pickTarget()
     local cands = {}
     for _, c in ipairs(crystalsFolder:GetChildren()) do
         local i = accessible(c)
-        if i and not isBlacklisted(i) and rarityAtLeast(i.rarity, cfg.minRarity) and not aboveCeiling(c.Position) and not belowFloor(c.Position) then
+        if i and not isBlacklisted(i) and not tpCooling(c) and rarityAtLeast(i.rarity, cfg.minRarity) and not aboveCeiling(c.Position) and not belowFloor(c.Position) then
             local d = distanceTo(c.Position)
             if d <= cfg.workerMaxDist then
                 i.dist = d
@@ -1121,10 +1135,9 @@ local function sellAll()
     return ok and (after < before or after <= 0), tostring(res)
 end
 
-local workerLoop = task.spawn(function()
-    while alive() do
-        task.wait(0.4)
-        if not cfg.workerEnabled and not cfg.demoEnabled then
+local function workerStep()
+    stats.workerPulse = os.clock()
+    if not cfg.workerEnabled and not cfg.demoEnabled then
             stats.status = "disabled"
         else
             local coldGuard = cfg.demoEnabled and cfg.demoCold or cfg.considerCold
@@ -1174,9 +1187,11 @@ local workerLoop = task.spawn(function()
                                 warmUp()
                             elseif reason == "teleport" then
                                 -- The game pulled the character back. Not the
-                                -- crystal's fault: no blacklist, no skip counter.
-                                stats.status = "tp reverted, retrying"
-                                task.wait(0.6)
+                                -- crystal's fault: no blacklist, no skip counter,
+                                -- but park it for a moment so the worker moves on.
+                                tpCooldown[target.inst] = os.clock()
+                                stats.status = "tp reverted, next target"
+                                task.wait(0.4)
                             elseif reason == "dead" then
                                 stats.status = "respawning, waiting"
                                 attempts[target.inst] = nil
@@ -1195,11 +1210,47 @@ local workerLoop = task.spawn(function()
                             end
                         end
                     else
-                        stats.status = cfg.demoEnabled and "demolition: done, rescanning" or "no accessible crystals"
-                        task.wait(0.8)
+                        if next(tpCooldown) then
+                            stats.status = "all targets cooling down after tp reverts"
+                            task.wait(1)
+                        else
+                            stats.status = cfg.demoEnabled and "demolition: done, rescanning" or "no accessible crystals"
+                            task.wait(0.8)
+                        end
                     end
                 end
             end
+        end
+end
+
+-- A single failed step used to kill the whole worker thread: the status text
+-- froze and nothing mined until re-inject. Each step is now guarded, and a
+-- stall watchdog restarts the supervisor if it ever stops ticking.
+local workerPid = 0
+local function startWorker()
+    workerPid = workerPid + 1
+    local pid = workerPid
+    task.spawn(function()
+        while alive() and pid == workerPid do
+            local ok, err = pcall(workerStep)
+            if not ok then
+                stats.status = "worker error: " .. tostring(err)
+                task.wait(1)
+            end
+            task.wait(0.4)
+        end
+    end)
+end
+startWorker()
+
+task.spawn(function()
+    while alive() do
+        task.wait(5)
+        local busy = cfg.workerEnabled or cfg.demoEnabled
+        if busy and stats.workerPulse and os.clock() - stats.workerPulse > 180 then
+            stats.workerPulse = os.clock()
+            stats.status = "worker stalled, restarting"
+            startWorker()
         end
     end
 end)
@@ -1750,6 +1801,18 @@ farmSection:Button({
     Callback = function()
         local ok, res = sellAll()
         statusLabel:SetTitle("Sell: " .. tostring(ok) .. " " .. tostring(res))
+    end,
+})
+farmSection:Button({
+    Title = "Restart worker",
+    Desc = "Clear blacklist and TP cooldowns, relaunch the farming loop",
+    Callback = function()
+        table.clear(blacklist)
+        table.clear(tpCooldown)
+        table.clear(attempts)
+        failsStreak = 0
+        startWorker()
+        statusLabel:SetTitle("Status: worker restarted")
     end,
 })
 

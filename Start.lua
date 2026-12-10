@@ -9,7 +9,7 @@
 -- ============================================================
 
 local REPO = "Skeltx/Mine-a-Mountain-2-Script"
-local VERSION = "v0.7"
+local VERSION = "v0.8"
 local PATH = "MaM2%20" .. VERSION .. ".lua"
 
 local function fetch(url)
