@@ -6,8 +6,8 @@
 -- (or just load the file if your injector supports it).
 -- ============================================================
 
-local VERSION = "v0.1"
-local URL = "https://raw.githubusercontent.com/Skeltx/Mine-a-Mountain-2-Script/main/MaM2%20v0.1.lua"
+local VERSION = "v0.2"
+local URL = "https://raw.githubusercontent.com/Skeltx/Mine-a-Mountain-2-Script/main/MaM2%20v0.2.lua"
 
 print("[MaM2] Loading latest version (" .. VERSION .. ") ...")
 loadstring(game:HttpGet(URL))()
