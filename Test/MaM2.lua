@@ -1,7 +1,7 @@
 --[[
     Mine a Mountain 2 — script by Skeltx
-    v0.4 (dev)
-    Features: crystal ESP (value/weight/income), teleports, autofarm, movement, events, settings.
+    v0.5 (dev)
+    Features: crystal ESP (value/weight/income), teleports, autofarm, mountain demolition, movement, settings.
 ]]
 
 local Players = game:GetService("Players")
@@ -192,12 +192,40 @@ local function floorPos(pos)
         end)
         return ok and hit or nil
     end
-    -- Prefer the floor just under the target (tunnels / mines), then fall back
-    -- to a long ray from high above (floating crystals).
-    local hit = cast(pos.Y + 6, 90) or cast(pos.Y + 300, 900)
+    -- Prefer the floor just under the target (tunnels / mines).
+    local hit = cast(pos.Y + 6, 90)
     if hit then
         return Vector3.new(pos.X, hit.Position.Y, pos.Z)
     end
+
+    -- Inside a cave the short ray may start inside terrain. Look for a nearby
+    -- walkable top surface instead of teleporting to the mountain above.
+    local overlapParams = OverlapParams.new()
+    overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+    overlapParams.FilterDescendantsInstances = { lp.Character, crystalsFolder }
+    local okParts, parts = pcall(function()
+        return workspace:GetPartBoundsInBox(
+            CFrame.new(pos - Vector3.new(0, 6, 0)),
+            Vector3.new(8, 14, 8),
+            overlapParams
+        )
+    end)
+    local bestTop = -math.huge
+    if okParts and type(parts) == "table" then
+        for _, part in ipairs(parts) do
+            if part.CanCollide then
+                local top = part.Position.Y + part.Size.Y * 0.5
+                if top <= pos.Y + 1 and top > bestTop then
+                    bestTop = top
+                end
+            end
+        end
+    end
+    if bestTop > -math.huge then
+        return Vector3.new(pos.X, bestTop, pos.Z)
+    end
+
+    -- Last resort: the crystal position itself; gravity settles the character.
     return pos
 end
 
@@ -854,11 +882,24 @@ local function buildDemoList()
 end
 
 local function nextDemoTarget()
+    local now = os.clock()
     local key = demoKey()
-    if key ~= demoState.key or demoState.index > #demoState.list then
+    if key ~= demoState.key then
         demoState.key = key
         demoState.list = buildDemoList()
         demoState.index = 1
+        demoState.waitUntil = nil
+    end
+    if demoState.index > #demoState.list then
+        if not demoState.waitUntil then
+            demoState.waitUntil = now + 3
+        end
+        if now < demoState.waitUntil then
+            return nil
+        end
+        demoState.list = buildDemoList()
+        demoState.index = 1
+        demoState.waitUntil = nil
     end
     while demoState.index <= #demoState.list do
         local i = demoState.list[demoState.index]
@@ -882,36 +923,53 @@ local function mineTarget(i, coldGuard)
     task.wait(cfg.instantMine and 0.05 or 0.3)
     local hits = math.max(1, math.ceil(num(i.hp) / 25))
 
-    -- Instant mine: fire the proximity prompt directly (skips the hold timer).
+    -- Instant mine: drive the proximity prompt natively (no manual holding).
     if cfg.instantMine then
         local prompt = i.inst:FindFirstChild("CollectPrompt")
-        local deadline = os.clock() + math.min(6, hits * 0.15 + 1.5)
+        local deadline = os.clock() + math.min(15, hits * 1.1 + 2)
         while os.clock() < deadline do
             if coldGuard and isFreezing() then
                 return false, "freezing"
             end
-            if prompt and prompt.Enabled and fireproximityprompt then
-                pcall(fireproximityprompt, prompt)
-            else
-                pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.E, false, game) end)
-                task.wait(0.05)
-                pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
+            prompt = (i.inst:FindFirstChild("CollectPrompt")) or prompt
+            local hold = 0.25
+            if prompt then
+                hold = tonumber(prompt.HoldDuration) or hold
             end
-            task.wait(0.08)
+            if prompt and prompt.Enabled then
+                local ok = pcall(function()
+                    prompt:InputHoldBegin()
+                end)
+                if ok then
+                    task.wait(hold + 0.02)
+                    pcall(function()
+                        prompt:InputHoldEnd()
+                    end)
+                else
+                    holdEFor(hold + 0.1)
+                end
+            else
+                holdEFor(hold + 0.1)
+            end
+            task.wait(0.05)
             if collectSignal > before then return true, "ok" end
             if not i.inst.Parent then return true, "gone" end
-            prompt = i.inst:FindFirstChild("CollectPrompt") or prompt
         end
         return false, "timeout"
     end
 
-    local deadline = os.clock() + hits * 0.9 + 1.5
+    local hold = 0.45
+    local holdPrompt = i.inst:FindFirstChild("CollectPrompt")
+    if holdPrompt then
+        hold = tonumber(holdPrompt.HoldDuration) or hold
+    end
+    local deadline = os.clock() + hits * (hold + 0.5) + 2
     while os.clock() < deadline do
         if coldGuard and isFreezing() then
             pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
             return false, "freezing"
         end
-        holdEFor(0.45)
+        holdEFor(hold + 0.1)
         if collectSignal > before then return true, "ok" end
         if not i.inst.Parent then return true, "gone" end
         task.wait(0.1)
@@ -939,7 +997,7 @@ local workerLoop = task.spawn(function()
     while alive() do
         task.wait(0.4)
         if not cfg.workerEnabled then
-            stats.status = "disabled"
+            stats.status = cfg.demoEnabled and "demolition: enable the worker" or "disabled"
         else
             local coldGuard = cfg.demoEnabled and cfg.demoCold or cfg.considerCold
             if coldGuard and isFreezing() then
@@ -954,7 +1012,18 @@ local workerLoop = task.spawn(function()
                     table.clear(blacklist)
                     stats.status = ok and "sold" or "sell failed"
                 else
-                    local target = cfg.demoEnabled and nextDemoTarget() or pickTarget()
+                    local target
+                    if cfg.demoEnabled then
+                        local okDemo, demoRes = pcall(nextDemoTarget)
+                        if okDemo then
+                            target = demoRes
+                        else
+                            stats.status = "demolition error: " .. tostring(demoRes)
+                            task.wait(1)
+                        end
+                    else
+                        target = pickTarget()
+                    end
                     if target and coldGuard and tooCold(target.inst.Position) then
                         stats.status = "cold: skipped high crystal"
                         target = nil
@@ -1304,7 +1373,7 @@ tpSection:Toggle({
 local farmSection = farmTab:Section({ Title = "Autofarm Crystals", Icon = "gem", Box = true, BoxBorder = true, Opened = false })
 local statusLabel
 
-farmSection:Toggle({
+local workerToggle = farmSection:Toggle({
     Title = "Worker enabled",
     Value = cfg.workerEnabled,
     Callback = function(v) cfg.workerEnabled = v; saveConfig() end,
@@ -1386,7 +1455,10 @@ local demoHeightSlider
 local function refreshHeightVisibility()
     if not demoHeightSlider then return end
     local frame = demoHeightSlider.SliderFrame or demoHeightSlider.ElementFrame
-    if frame and frame:IsA("GuiObject") then
+    if type(frame) == "table" then
+        frame = frame.ElementFrame
+    end
+    if typeof(frame) == "Instance" and frame:IsA("GuiObject") then
         pcall(function() frame.Visible = (cfg.demoStart == "Height") end)
     end
 end
@@ -1395,7 +1467,15 @@ demoSection:Toggle({
     Title = "Demolition mode",
     Desc = "Wipe the whole mountain in a geometric order (worker must be on)",
     Value = cfg.demoEnabled,
-    Callback = function(v) cfg.demoEnabled = v; saveConfig() end,
+    Callback = function(v)
+        cfg.demoEnabled = v
+        saveConfig()
+        if v and not cfg.workerEnabled then
+            cfg.workerEnabled = true
+            pcall(function() workerToggle:Set(true, false) end)
+            saveConfig()
+        end
+    end,
 })
 demoSection:Dropdown({
     Title = "Pattern",
