@@ -241,6 +241,42 @@ local function teleportTo(pos, offset)
     return ok and h2 ~= nil and (h2.Position - pos).Magnitude < 16
 end
 
+-- Teleporting straight into a gondola stop gets snapped back: the game only
+-- accepts movement it can follow. Move in short CFrame steps instead, so the
+-- character "runs" the whole way and the server never sees a jump.
+local function smoothTeleport(target, step, delay)
+    step = step or 6
+    delay = delay or (1 / 45)
+    local root = hrp()
+    if not root then return false end
+    local start = root.Position
+    local total = (target - start).Magnitude
+    if total < 2 then return true end
+    if total > 8000 then
+        return teleportTo(target)
+    end
+    local steps = math.clamp(math.ceil(total / step), 1, 900)
+    local delta = (target - start) / steps
+    local pos = start
+    for i = 1, steps do
+        local r = hrp()
+        if not r then return false end
+        pos = pos + delta
+        r.CFrame = CFrame.new(pos)
+        pcall(function()
+            r.AssemblyLinearVelocity = Vector3.zero
+        end)
+        if i % 20 == 0 or i == steps then
+            task.wait(delay)
+        else
+            task.wait()
+        end
+    end
+    task.wait(0.15)
+    local done = hrp()
+    return done ~= nil and (done.Position - target).Magnitude < 40
+end
+
 local function findPath(path)
     local node = workspace
     for part in tostring(path):gmatch("[^/]+") do
@@ -1473,7 +1509,7 @@ mineSection:Button({
         if not name then return end
         local pos = stopPos(name)
         if pos then
-            teleportTo(pos)
+            smoothTeleport(floorPos(pos))
         end
     end,
 })
