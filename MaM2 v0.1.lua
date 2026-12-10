@@ -1,7 +1,7 @@
 --[[
     Mine a Mountain 2 — script by Skeltx
     v0.1 (dev)
-    Функции: ESP кристаллов, авто-добыча, авто-продажа, отладочная вкладка.
+    Features: crystal ESP, auto mining, auto sell, debug tab.
 ]]
 
 local Players = game:GetService("Players")
@@ -27,16 +27,16 @@ end
 -- ============================================================
 local CONFIG_PATH = "MaM2/config.json"
 local cfg = {
-    espEnabled = true,
-    espNames = true,
-    espValues = true,
+    espEnabled = false,
+    espNames = false,
+    espValues = false,
     espHighlight = false,
     espMaxDist = 400,
     espRareOnly = false,
 
     workerEnabled = false,
     workerMaxDist = 2000,
-    autoSell = true,
+    autoSell = false,
     minRarity = "Common",
 
     menuKey = "RightControl",
@@ -293,8 +293,8 @@ local function espLoop()
                     local line2 = {}
                     if cfg.espValues then
                         line2[#line2 + 1] = string.format("%d$", i.value)
-                        line2[#line2 + 1] = string.format("%.1fкг", i.weight)
-                        line2[#line2 + 1] = string.format("%d$/кг", i.perKg)
+                        line2[#line2 + 1] = string.format("%.1fkg", i.weight)
+                        line2[#line2 + 1] = string.format("%d$/kg", i.perKg)
                     end
                     line2[#line2 + 1] = string.format("%dm", math.floor(i.dist))
                     if label then
@@ -418,31 +418,31 @@ local function workerLoop()
             task.wait(0.4)
             if not cfg.workerEnabled then
                 stats.running = false
-                stats.status = "выключен"
+                stats.status = "disabled"
             else
                 stats.running = true
                 local sellable = num(lp:GetAttribute("SellableValue"))
                 if cfg.autoSell and sellable > 0 and (stats.backpackFull or failsStreak >= 3) then
-                    stats.status = "продажа"
+                    stats.status = "selling"
                     local ok = sellAll()
                     failsStreak = 0
                     table.clear(blacklist)
-                    stats.status = ok and "продано" or "продажа не удалась"
+                    stats.status = ok and "sold" or "sell failed"
                 else
                     local target = pickTarget()
                     if target then
-                        stats.status = "добыча: " .. target.name
+                        stats.status = "mining: " .. target.name
                         local ok, reason = mineTarget(target)
                         if ok then
-                            stats.status = "собрано: " .. target.name
+                            stats.status = "collected: " .. target.name
                             failsStreak = 0
                         else
                             blacklist[target.template] = os.clock()
                             failsStreak = failsStreak + 1
-                            stats.status = "не вышло (" .. tostring(reason) .. "): " .. target.name
+                            stats.status = "failed (" .. tostring(reason) .. "): " .. target.name
                         end
                     else
-                        stats.status = "нет доступных кристаллов"
+                        stats.status = "no accessible crystals"
                         task.wait(1)
                     end
                 end
@@ -454,39 +454,39 @@ end
 -- ============================================================
 -- UI: ESP
 -- ============================================================
-local espSection = espTab:Section({ Title = "Кристаллы", Icon = "gem", Box = true, BoxBorder = true, Opened = true })
+local espSection = espTab:Section({ Title = "Crystals", Icon = "gem", Box = true, BoxBorder = true, Opened = true })
 espSection:Toggle({
-    Title = "ESP включён",
+    Title = "ESP enabled",
     Value = cfg.espEnabled,
     Flag = "espEnabled",
     Callback = function(v) cfg.espEnabled = v; saveConfig() end,
 })
 espSection:Toggle({
-    Title = "Имена",
+    Title = "Names",
     Value = cfg.espNames,
     Flag = "espNames",
     Callback = function(v) cfg.espNames = v; saveConfig() end,
 })
 espSection:Toggle({
-    Title = "Цена / вес",
+    Title = "Value / weight",
     Value = cfg.espValues,
     Flag = "espValues",
     Callback = function(v) cfg.espValues = v; saveConfig() end,
 })
 espSection:Toggle({
-    Title = "Подсветка (Highlight)",
+    Title = "Highlight",
     Value = cfg.espHighlight,
     Flag = "espHighlight",
     Callback = function(v) cfg.espHighlight = v; saveConfig() end,
 })
 espSection:Toggle({
-    Title = "Только Rare+",
+    Title = "Rare+ only",
     Value = cfg.espRareOnly,
     Flag = "espRareOnly",
     Callback = function(v) cfg.espRareOnly = v; saveConfig() end,
 })
 espSection:Slider({
-    Title = "Дистанция ESP",
+    Title = "ESP distance",
     Value = { Min = 50, Max = 3000, Default = cfg.espMaxDist },
     Step = 10,
     Flag = "espMaxDist",
@@ -496,59 +496,59 @@ espSection:Slider({
 -- ============================================================
 -- UI: Worker
 -- ============================================================
-local workerSection = workerTab:Section({ Title = "Авто-добыча", Icon = "bot", Box = true, BoxBorder = true, Opened = true })
+local workerSection = workerTab:Section({ Title = "Auto mining", Icon = "bot", Box = true, BoxBorder = true, Opened = true })
 workerSection:Toggle({
-    Title = "Воркер включён",
+    Title = "Worker enabled",
     Value = cfg.workerEnabled,
     Flag = "workerEnabled",
     Callback = function(v) cfg.workerEnabled = v; saveConfig() end,
 })
 workerSection:Toggle({
-    Title = "Авто-продажа",
+    Title = "Auto sell",
     Value = cfg.autoSell,
     Flag = "autoSell",
     Callback = function(v) cfg.autoSell = v; saveConfig() end,
 })
 workerSection:Dropdown({
-    Title = "Минимальная редкость",
+    Title = "Minimum rarity",
     Values = RARITIES,
     Value = cfg.minRarity,
     Flag = "minRarity",
     Callback = function(v) cfg.minRarity = v; saveConfig() end,
 })
 workerSection:Slider({
-    Title = "Радиус поиска",
+    Title = "Search radius",
     Value = { Min = 100, Max = 8000, Default = cfg.workerMaxDist },
     Step = 50,
     Flag = "workerMaxDist",
     Callback = function(v) cfg.workerMaxDist = v; saveConfig() end,
 })
 
-local statusLabel = workerSection:Paragraph({ Title = "Статус: idle" })
+local statusLabel = workerSection:Paragraph({ Title = "Status: idle" })
 workerSection:Button({
-    Title = "Продать сейчас",
+    Title = "Sell now",
     Callback = function()
         local ok, res = sellAll()
-        statusLabel:SetTitle("Продажа: " .. tostring(ok) .. " " .. tostring(res))
+        statusLabel:SetTitle("Sell: " .. tostring(ok) .. " " .. tostring(res))
     end,
 })
 
 -- ============================================================
 -- UI: Settings
 -- ============================================================
-local setSection = settingsTab:Section({ Title = "Общее", Icon = "settings", Box = true, BoxBorder = true, Opened = true })
+local setSection = settingsTab:Section({ Title = "General", Icon = "settings", Box = true, BoxBorder = true, Opened = true })
 setSection:Button({
-    Title = "Сбросить конфиг",
+    Title = "Reset config",
     Callback = function()
         pcall(function() if delfile and isfile(CONFIG_PATH) then delfile(CONFIG_PATH) end end)
     end,
 })
-setSection:Paragraph({ Title = "Конфиг: " .. CONFIG_PATH })
+setSection:Paragraph({ Title = "Config: " .. CONFIG_PATH })
 
 -- ============================================================
 -- UI: Debug
 -- ============================================================
-local debugSection = debugTab:Section({ Title = "Диагностика", Icon = "bug", Box = true, BoxBorder = true, Opened = true })
+local debugSection = debugTab:Section({ Title = "Diagnostics", Icon = "bug", Box = true, BoxBorder = true, Opened = true })
 local debugOut = debugSection:Paragraph({ Title = "…" })
 
 local function dbg(text)
@@ -556,7 +556,7 @@ local function dbg(text)
 end
 
 debugSection:Button({
-    Title = "Ближайший доступный",
+    Title = "Nearest accessible",
     Callback = function()
         local best, bd
         for _, c in ipairs(crystalsFolder:GetChildren()) do
@@ -567,15 +567,15 @@ debugSection:Button({
             end
         end
         if best then
-            dbg(string.format("%s (%s) %d$ %.1fкг %d$/кг HP=%d/%d dist=%.0f",
+            dbg(string.format("%s (%s) %d$ %.1fkg %d$/kg HP=%d/%d dist=%.0f",
                 best.name, best.rarity, best.value, best.weight, best.perKg, best.hp, best.maxHp, bd))
         else
-            dbg("нет доступных кристаллов")
+            dbg("no accessible crystals")
         end
     end,
 })
 debugSection:Button({
-    Title = "Тест E на ближайшем",
+    Title = "Test E on nearest",
     Callback = function()
         local best, bd
         for _, c in ipairs(crystalsFolder:GetChildren()) do
@@ -585,57 +585,57 @@ debugSection:Button({
                 if d < (bd or math.huge) then best, bd = i, d end
             end
         end
-        if not best then dbg("нет цели") return end
+        if not best then dbg("no target") return end
         local before = collectSignal
         teleport(best.inst.Position + Vector3.new(0, 3, 0))
         task.wait(0.5)
         holdEFor(1.2)
         task.wait(0.8)
-        dbg("E тест: collected=" .. tostring(collectSignal > before) .. " (" .. best.name .. ")")
+        dbg("E test: collected=" .. tostring(collectSignal > before) .. " (" .. best.name .. ")")
     end,
 })
 debugSection:Button({
-    Title = "Дамп кристалла в файл",
+    Title = "Dump crystals to file",
     Callback = function()
         local lines = {}
         for _, c in ipairs(crystalsFolder:GetChildren()) do
             local i = info(c)
             if i then
-                lines[#lines + 1] = string.format("%s | %s | %d$ | %.1fкг | %d$/кг | HP %d/%d | embedded=%s | broken=%s",
+                lines[#lines + 1] = string.format("%s | %s | %d$ | %.1fkg | %d$/kg | HP %d/%d | embedded=%s | broken=%s",
                     i.template, i.rarity, i.value, i.weight, i.perKg, i.hp, i.maxHp, tostring(i.embedded), tostring(i.broken))
             end
         end
         pcall(writefile, "MaM2_crystals.txt", table.concat(lines, "\n"))
-        dbg("сохранено MaM2_crystals.txt (" .. #lines .. ")")
+        dbg("saved MaM2_crystals.txt (" .. #lines .. ")")
     end,
 })
 debugSection:Button({
-    Title = "Продать (тест)",
+    Title = "Sell (test)",
     Callback = function()
         local ok, res = sellAll()
         dbg("sell ok=" .. tostring(ok) .. " " .. tostring(res))
     end,
 })
 debugSection:Button({
-    Title = "Дамп BackpackCatalog",
+    Title = "Dump BackpackCatalog",
     Callback = function()
         local cat = RS:FindFirstChild("BackpackCatalog")
-        if not cat then dbg("BackpackCatalog не найден") return end
+        if not cat then dbg("BackpackCatalog not found") return end
         local ok, data = pcall(require, cat)
         if not ok then dbg("require failed: " .. tostring(data)) return end
         local okEnc, encoded = pcall(function() return HttpService:JSONEncode(data) end)
         if okEnc then
             pcall(writefile, "MaM2_backpack.json", encoded)
-            dbg("сохранено MaM2_backpack.json (" .. #encoded .. " байт)")
+            dbg("saved MaM2_backpack.json (" .. #encoded .. " bytes)")
         else
             dbg("encode failed: " .. tostring(encoded))
         end
     end,
 })
 debugSection:Button({
-    Title = "Статистика",
+    Title = "Statistics",
     Callback = function()
-        dbg(string.format("собрано=%d монеты=%d(+%d) кг=%.1f sellable=%d статус=%s",
+        dbg(string.format("collected=%d coins=%d(+%d) kg=%.1f sellable=%d status=%s",
             stats.collected, num(lp:GetAttribute("Coins")), num(lp:GetAttribute("Coins")) - stats.coinsStart,
             num(lp:GetAttribute("CarriedKg")), num(lp:GetAttribute("SellableValue")), stats.status))
     end,
@@ -650,7 +650,7 @@ workerLoop()
 task.spawn(function()
     while true do
         task.wait(0.5)
-        pcall(function() statusLabel:SetTitle("Статус: " .. stats.status) end)
+        pcall(function() statusLabel:SetTitle("Status: " .. stats.status) end)
     end
 end)
 
