@@ -1,6 +1,6 @@
 --[[
     Mine a Mountain 2 — script by Skeltx
-    v0.5 (dev)
+    v0.6 (dev)
     Features: crystal ESP (value/weight/income), teleports, autofarm, mountain demolition, movement, settings.
 ]]
 
@@ -1310,6 +1310,54 @@ local function setFly(v)
     end
 end
 
+-- ============================================================
+-- Shutdown
+-- Called from the Unload button and from Window:Destroy (re-exec,
+-- executor unload). Every flag goes off, loops see a dead token.
+-- ============================================================
+local shutdownDone = false
+local function shutdown()
+    if shutdownDone then return end
+    shutdownDone = true
+
+    if getgenv().MaM2Token == token then
+        getgenv().MaM2Token = nil
+    end
+
+    -- Feature flags off first, so no loop restarts anything below.
+    for _, key in ipairs({
+        "espEnabled", "hlEnabled", "workerEnabled", "autoSell", "instantMine",
+        "demoEnabled", "skipEsp", "skipAutoExclude", "clickTP",
+        "speedEnabled", "jumpEnabled", "infJump", "noclip", "fly",
+        "fallProtection", "fpsEnabled",
+    }) do
+        cfg[key] = false
+    end
+
+    pcall(restoreNoclip)
+    pcall(function() setFly(false) end)
+    pcall(function() setJump(false, cfg.jumpValue) end)
+    pcall(function() setSpeed(false, cfg.speedValue) end)
+
+    local hum = lp.Character and lp.Character:FindFirstChildWhichIsA("Humanoid")
+    if hum then pcall(function() hum.WalkSpeed = baseWalkSpeed() end) end
+    if setfpscap then pcall(setfpscap, 240) end
+
+    pcall(clearESP)
+    pcall(clearHighlights)
+    for _, hl in pairs(espState.skipped) do pcall(function() hl:Destroy() end) end
+    espState.skipped = {}
+    if espFolder then pcall(function() espFolder:Destroy() end) end
+
+    pcall(saveConfig)
+end
+
+if Window then
+    pcall(function() Window:OnDestroy(shutdown) end)
+    -- Executor unload destroys the ScreenGui without calling Window:Destroy.
+    pcall(function() Window.UIElements.Main.Destroying:Connect(shutdown) end)
+end
+
 RunService.Heartbeat:Connect(function()
     if not cfg.fly then return end
     local root = hrp()
@@ -1989,11 +2037,7 @@ otherSection:Divider()
 otherSection:Button({
     Title = "Unload script",
     Callback = function()
-        getgenv().MaM2Token = nil
-        pcall(restoreNoclip)
-        setFly(false)
-        local hum = lp.Character and lp.Character:FindFirstChildWhichIsA("Humanoid")
-        if hum then hum.WalkSpeed = num(lp:GetAttribute("WalkBase")) > 0 and num(lp:GetAttribute("WalkBase")) or 25 end
+        pcall(shutdown)
         pcall(function() Window:Destroy() end)
     end,
 })
@@ -2136,4 +2180,5 @@ getgenv().MaM2 = {
     income = incomeCache,
     teleportTo = teleportTo,
     sellAll = sellAll,
+    unload = shutdown,
 }
