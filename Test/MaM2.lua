@@ -1294,18 +1294,68 @@ UserInputService.JumpRequest:Connect(function()
     if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
 end)
 
+-- The game deals fall damage on landing, so disabling ragdoll states alone is
+-- not enough. Our own humanoid's health is client-authoritative: catch the drop
+-- right after a fall and put the lost HP back.
+local fallBound = setmetatable({}, { __mode = "k" })
+
+local function bindFallProtection(char)
+    if fallBound[char] then return end
+    fallBound[char] = true
+    task.spawn(function()
+        local h = char:FindFirstChildWhichIsA("Humanoid") or char:WaitForChild("Humanoid", 10)
+        if not h then return end
+        local last = h.Health
+        local airSince, landAt
+        h:GetPropertyChangedSignal("Health"):Connect(function()
+            local hp = h.Health
+            if hp > last then
+                last = hp
+                return
+            end
+            if hp == last then return end
+            local afterFall = (airSince and os.clock() - airSince > 0.8)
+                or (landAt and os.clock() - landAt < 2.5)
+                or h:GetState() == Enum.HumanoidStateType.FallingDown
+            if cfg.fallProtection and afterFall then
+                pcall(function() h.Health = last end)
+                return
+            end
+            last = hp
+        end)
+        h.StateChanged:Connect(function(_, new)
+            if new == Enum.HumanoidStateType.Freefall then
+                airSince = os.clock()
+            elseif new == Enum.HumanoidStateType.Landed
+                or new == Enum.HumanoidStateType.Running
+                or new == Enum.HumanoidStateType.GettingUp then
+                if airSince and os.clock() - airSince > 0.8 then
+                    landAt = os.clock()
+                end
+                airSince = nil
+            end
+            if cfg.fallProtection
+                and (new == Enum.HumanoidStateType.FallingDown or new == Enum.HumanoidStateType.Ragdoll) then
+                pcall(function() h:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+            end
+        end)
+    end)
+end
+
 task.spawn(function()
     while alive() do
         task.wait(0.2)
-        if cfg.fallProtection then
-            local h = lp.Character and lp.Character:FindFirstChildWhichIsA("Humanoid")
-            if h then
+        local char = lp.Character
+        if char then
+            bindFallProtection(char)
+            local h = char:FindFirstChildWhichIsA("Humanoid")
+            if h and cfg.fallProtection then
                 pcall(function()
                     h:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
                     h:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
                 end)
                 if h:GetState() == Enum.HumanoidStateType.FallingDown then
-                    h:ChangeState(Enum.HumanoidStateType.Running)
+                    pcall(function() h:ChangeState(Enum.HumanoidStateType.Running) end)
                 end
             end
         end
