@@ -1030,7 +1030,18 @@ end
 
 local function mineTarget(i, coldGuard)
     local before = collectSignal
-    if not teleportTo(i.inst.Position) then return false, "teleport" end
+    local pos = i.inst.Position
+    -- Two attempts: the game sometimes reverts a jump, and mining from the old
+    -- spot would just burn the whole deadline holding E in the air.
+    local arrived = teleportTo(pos)
+    if not arrived then
+        task.wait(0.2)
+        arrived = teleportTo(pos + Vector3.new(0, 2, 0))
+    end
+    local root = hrp()
+    if not arrived or not root or (root.Position - pos).Magnitude > 35 then
+        return false, "teleport"
+    end
     task.wait(cfg.instantMine and 0.05 or 0.3)
     local hits = math.max(1, math.ceil(num(i.hp) / 25))
 
@@ -1042,6 +1053,7 @@ local function mineTarget(i, coldGuard)
             if coldGuard and isFreezing() then
                 return false, "freezing"
             end
+            if not hrp() then return false, "dead" end
             prompt = (i.inst:FindFirstChild("CollectPrompt")) or prompt
             local hold = 0.25
             if prompt then
@@ -1080,6 +1092,7 @@ local function mineTarget(i, coldGuard)
             pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
             return false, "freezing"
         end
+        if not hrp() then return false, "dead" end
         holdEFor(hold + 0.1)
         if collectSignal > before then return true, "ok" end
         if not i.inst.Parent then return true, "gone" end
@@ -1107,8 +1120,8 @@ end
 local workerLoop = task.spawn(function()
     while alive() do
         task.wait(0.4)
-        if not cfg.workerEnabled then
-            stats.status = cfg.demoEnabled and "demolition: enable the worker" or "disabled"
+        if not cfg.workerEnabled and not cfg.demoEnabled then
+            stats.status = "disabled"
         else
             local coldGuard = cfg.demoEnabled and cfg.demoCold or cfg.considerCold
             if coldGuard and isFreezing() then
@@ -1134,6 +1147,12 @@ local workerLoop = task.spawn(function()
                         end
                     else
                         target = pickTarget()
+                        if not target then
+                            -- A bad streak can blacklist every template on the
+                            -- mountain; one clean retry keeps the farm alive.
+                            table.clear(blacklist)
+                            target = pickTarget()
+                        end
                     end
                     if target and coldGuard and tooCold(target.inst.Position) then
                         stats.status = "cold: skipped high crystal"
@@ -1149,6 +1168,15 @@ local workerLoop = task.spawn(function()
                         else
                             if reason == "freezing" then
                                 warmUp()
+                            elseif reason == "teleport" then
+                                -- The game pulled the character back. Not the
+                                -- crystal's fault: no blacklist, no skip counter.
+                                stats.status = "tp reverted, retrying"
+                                task.wait(0.6)
+                            elseif reason == "dead" then
+                                stats.status = "respawning, waiting"
+                                attempts[target.inst] = nil
+                                task.wait(1.5)
                             elseif reason ~= "gone" then
                                 blacklist[target.template] = os.clock()
                                 failsStreak = failsStreak + 1
