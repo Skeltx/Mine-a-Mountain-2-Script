@@ -1,6 +1,6 @@
 --[[
     Mine a Mountain 2 — script by Skeltx
-    v0.6 (dev)
+    v0.7 (dev)
     Features: crystal ESP (value/weight/income), teleports, autofarm, mountain demolition, movement, settings.
 ]]
 
@@ -103,16 +103,20 @@ local cfg = {
     menuKey = "RightControl",
     theme = "Dark",
 
-    -- Bumped when saved flags must not be restored (old test configs).
-    schema = 3,
+    -- Bumped when saved flags must not be restored; v4 = no auto-save.
+    schema = 4,
 }
 
-local function saveConfig()
+local function writeConfig()
     pcall(function()
         if makefolder then pcall(makefolder, "MaM2") end
         if writefile then writefile(CONFIG_PATH, HttpService:JSONEncode(cfg)) end
     end)
 end
+
+-- Settings are deliberately not persisted automatically: in-memory changes
+-- are lost on re-inject unless the user presses "Save settings" in Settings.
+local function saveConfig() end
 
 local function loadConfig()
     pcall(function()
@@ -1348,8 +1352,6 @@ local function shutdown()
     for _, hl in pairs(espState.skipped) do pcall(function() hl:Destroy() end) end
     espState.skipped = {}
     if espFolder then pcall(function() espFolder:Destroy() end) end
-
-    pcall(saveConfig)
 end
 
 if Window then
@@ -1981,11 +1983,20 @@ if #themeNames > 0 then
 end
 
 local cfgSection = settingsTab:Section({ Title = "Configuration", Icon = "folder-cog", Box = true, BoxBorder = true, Opened = false })
+cfgSection:Paragraph({ Title = "Settings are not saved automatically. Press Save settings to keep the current values for the next launch." })
 cfgSection:Paragraph({ Title = "Config: " .. CONFIG_PATH })
 cfgSection:Button({
-    Title = "Reset config",
+    Title = "Save settings",
+    Callback = function()
+        writeConfig()
+        WindUI:Notify({ Title = "Saved", Content = "Settings written to " .. CONFIG_PATH, Duration = 4 })
+    end,
+})
+cfgSection:Button({
+    Title = "Forget saved settings",
     Callback = function()
         pcall(function() if delfile and isfile(CONFIG_PATH) then delfile(CONFIG_PATH) end end)
+        WindUI:Notify({ Title = "Forgotten", Content = "Saved config removed. Restart to load defaults.", Duration = 4 })
     end,
 })
 
