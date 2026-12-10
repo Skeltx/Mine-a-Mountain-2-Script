@@ -79,6 +79,7 @@ local cfg = {
 
     -- Teleports
     clickTP = false,
+    tpStop = "",
 
     -- Movement
     speedEnabled = false,
@@ -606,6 +607,35 @@ tpToCrystal = function(i)
     return teleportTo(i.inst.Position)
 end
 
+-- Gondola stops are regenerated with every map, so mine teleports read the
+-- live Layout attribute instead of hardcoded coordinates.
+local function gondolaStops()
+    local gondola = workspace:FindFirstChild("Gondola")
+    local layout = gondola and gondola:GetAttribute("Layout")
+    if type(layout) ~= "string" then return {} end
+    local ok, data = pcall(function()
+        return HttpService:JSONDecode(layout)
+    end)
+    if not ok or type(data) ~= "table" or type(data.stops) ~= "table" then
+        return {}
+    end
+    return data.stops
+end
+
+local function stopPos(name)
+    if type(name) ~= "string" then return nil end
+    name = name:gsub("%s*[Mm]ine$", "")
+    for _, s in ipairs(gondolaStops()) do
+        if not s.town and type(s.name) == "string" and s.name:lower() == name:lower() then
+            local e = s.exit
+            if type(e) == "table" and #e >= 3 then
+                return Vector3.new(e[1], e[2], e[3])
+            end
+        end
+    end
+    return nil
+end
+
 local LOCATIONS = {
     Town = function()
         local station = findPath("Gondola/TownStation")
@@ -627,10 +657,10 @@ local LOCATIONS = {
         return first and first.Position or nil
     end,
     ["Uncommon Mine"] = function()
-        return Vector3.new(2, 121, 1187.2)
+        return stopPos("Uncommon")
     end,
     ["Rare Mine"] = function()
-        return Vector3.new(-31.2, 317, 990)
+        return stopPos("Rare")
     end,
     ["Highest Crystal"] = function()
         local best
@@ -1387,16 +1417,75 @@ for rank = 1, 3 do
 end
 
 local tpSection = teleportsTab:Section({ Title = "Locations", Icon = "crosshair", Box = true, BoxBorder = true, Opened = false })
-for _, name in ipairs({ "Town", "Trader", "Plot", "Uncommon Mine", "Rare Mine", "Highest Crystal" }) do
+for _, name in ipairs({ "Town", "Trader", "Plot", "Highest Crystal" }) do
     tpSection:Button({
         Title = "TP " .. name,
         Callback = function() tpLocation(name) end,
     })
 end
-tpSection:Divider()
 tpSection:Button({
     Title = "TP to aimed crystal",
     Callback = function() aimTeleport() end,
+})
+
+-- Mine stops come from the gondola layout and change with every map.
+local mineSection = teleportsTab:Section({ Title = "Mines (gondola stops)", Icon = "mountain", Box = true, BoxBorder = true, Opened = false })
+local stopNames = {}
+
+local function refreshStops()
+    table.clear(stopNames)
+    for _, s in ipairs(gondolaStops()) do
+        if not s.town and type(s.name) == "string" and s.name ~= "" then
+            stopNames[#stopNames + 1] = s.name
+        end
+    end
+    if #stopNames == 0 then
+        stopNames[1] = "Uncommon"
+    end
+end
+refreshStops()
+
+local function selectedStop()
+    local name = cfg.tpStop
+    for _, n in ipairs(stopNames) do
+        if n == name then return name end
+    end
+    return stopNames[1]
+end
+
+local mineDropdown = mineSection:Dropdown({
+    Title = "Mine stop",
+    Desc = "Stops of this map's gondola",
+    Values = stopNames,
+    Value = selectedStop(),
+    Callback = function(v)
+        if type(v) == "string" then
+            cfg.tpStop = v
+            saveConfig()
+        end
+    end,
+})
+
+mineSection:Button({
+    Title = "TP to selected mine",
+    Callback = function()
+        local name = selectedStop()
+        if not name then return end
+        local pos = stopPos(name)
+        if pos then
+            teleportTo(pos)
+        end
+    end,
+})
+mineSection:Button({
+    Title = "Refresh mine list",
+    Callback = function()
+        refreshStops()
+        pcall(function()
+            mineDropdown:Refresh(stopNames)
+            mineDropdown:Select(selectedStop())
+        end)
+    end,
 })
 
 -- ============================================================
