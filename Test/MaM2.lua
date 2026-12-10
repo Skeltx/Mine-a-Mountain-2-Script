@@ -41,7 +41,7 @@ local cfg = {
     espValue = false,
     espWeight = false,
     espIncome = false,
-    espDistance = true,
+    espDistance = false,
     espScale = 100,
     espMaxDist = 500,
     espMinValue = 0,
@@ -58,7 +58,7 @@ local cfg = {
     autoSell = false,
     minRarity = "Common",
     workerMaxDist = 3000,
-    considerCold = true,
+    considerCold = false,
     coldMargin = 15,
     maxAltitude = 450,
     minAltitude = 0,
@@ -71,7 +71,7 @@ local cfg = {
     demoStart = "Ground",
     demoStartHeight = 120,
     demoPillarOrder = "Bottom",
-    demoCold = true,
+    demoCold = false,
 
     -- Skipped crystals
     skipEsp = false,
@@ -100,7 +100,7 @@ local cfg = {
     theme = "Dark",
 
     -- Bumped when saved flags must not be restored (old test configs).
-    schema = 2,
+    schema = 3,
 }
 
 local function saveConfig()
