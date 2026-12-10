@@ -1203,7 +1203,7 @@ end)
 -- ============================================================
 -- UI: ESP
 -- ============================================================
-local espSection = espTab:Section({ Title = "Crystal ESP", Icon = "gem", Box = true, BoxBorder = true, Opened = false })
+local espSection = espTab:Section({ Title = "Crystal ESP & highlight", Icon = "gem", Box = true, BoxBorder = true, Opened = false })
 local espStatsLabel
 
 espSection:Toggle({
@@ -1262,7 +1262,7 @@ espSection:Input({
 })
 espStatsLabel = espSection:Paragraph({ Title = "Tracking: 0 | Shown: 0" })
 
-local hlSection = espTab:Section({ Title = "Highlight filter", Icon = "highlighter", Box = true, BoxBorder = true, Opened = false })
+local hlSection = espSection
 local hlDropdown
 
 hlSection:Toggle({
@@ -1470,11 +1470,6 @@ demoSection:Toggle({
     Callback = function(v)
         cfg.demoEnabled = v
         saveConfig()
-        if v and not cfg.workerEnabled then
-            cfg.workerEnabled = true
-            pcall(function() workerToggle:Set(true, false) end)
-            saveConfig()
-        end
     end,
 })
 demoSection:Dropdown({
