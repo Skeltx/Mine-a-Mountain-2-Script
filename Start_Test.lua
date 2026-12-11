@@ -110,6 +110,13 @@ if not waitForCharacter(90) then
 end
 
 print("[MaM2] running test build " .. (sha and sha:sub(1, 7) or BRANCH))
+print("[MaM2] payload size: " .. #source .. " bytes")
+
+if getgenv and getgenv().MaM2DryRun then
+    print("[MaM2] dry run: fetched and compiled, not executing")
+    return
+end
+
 local ok, err = pcall(fn)
 if not ok then
     warn("[MaM2] runtime error: " .. tostring(err))
