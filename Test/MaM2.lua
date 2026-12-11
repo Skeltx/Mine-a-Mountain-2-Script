@@ -45,8 +45,9 @@ local cfg = {
     espIncome = false,
     espDistance = false,
     espScale = 100,
-    espMaxDist = 500,
+    espMaxDist = 2000,
     espMinValue = 0,
+    espOnlyAccessible = false,
 
     -- Highlight
     hlEnabled = false,
@@ -549,6 +550,8 @@ local function buildText(i)
 end
 
 local espShown = 0
+-- BillboardGui per crystal is cheap, but 400+ labels are unreadable anyway.
+local ESP_LIMIT = 400
 local espLoop = task.spawn(function()
     while alive() do
         task.wait(0.35)
@@ -561,8 +564,12 @@ local espLoop = task.spawn(function()
             local seen = {}
             local list = {}
             for _, c in ipairs(crystalsFolder:GetChildren()) do
-                local i = accessible(c)
-                if i and i.value >= (cfg.espMinValue or 0) and raritySelected(i.rarity) then
+                -- Same crystal set as the highlight by default: embedded and
+                -- unpriced crystals are shown too, otherwise ESP looks empty
+                -- next to a fully lit mountain.
+                local i = info(c)
+                if i and not i.broken and i.value >= (cfg.espMinValue or 0) and raritySelected(i.rarity)
+                    and (not cfg.espOnlyAccessible or accessible(c)) then
                     local d = distanceTo(c.Position)
                     if d <= cfg.espMaxDist then
                         i.dist = d
@@ -571,7 +578,7 @@ local espLoop = task.spawn(function()
                 end
             end
             table.sort(list, function(a, b) return a.dist < b.dist end)
-            for idx = 1, math.min(#list, 140) do
+            for idx = 1, math.min(#list, ESP_LIMIT) do
                 local i = list[idx]
                 seen[i.inst] = true
                 local bb = espState.billboards[i.inst]
@@ -589,7 +596,7 @@ local espLoop = task.spawn(function()
                     label.Text = buildText(i)
                 end
             end
-            espShown = math.min(#list, 140)
+            espShown = math.min(#list, ESP_LIMIT)
             for inst, bb in pairs(espState.billboards) do
                 if not seen[inst] then
                     pcall(function() bb:Destroy() end)
@@ -1549,6 +1556,11 @@ espSection:Button({
         saveConfig()
         pcall(function() espRaritiesDropdown:Select(RARITIES) end)
     end,
+})
+espSection:Toggle({
+    Title = "Only accessible (skip embedded)",
+    Value = cfg.espOnlyAccessible,
+    Callback = function(v) cfg.espOnlyAccessible = v; saveConfig() end,
 })
 espSection:Toggle({
     Title = "Show names",
